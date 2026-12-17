@@ -264,10 +264,10 @@
   .cam-status.ok .dot{ background:var(--leaf); box-shadow:0 0 8px rgba(143,206,98,.9); }
   .cam-status.manual .dot{ background:var(--gold); }
   .angle-row{ display:flex; align-items:center; gap:10px; margin-top:8px; }
-  .angle-row .lbl{ font-size:13px; font-weight:800; color:var(--muted); white-space:nowrap; }
+  .angle-row .lbl{ font-size:13.5px; font-weight:900; color:var(--muted); white-space:nowrap; min-width:104px; }
   .angle-track{ flex:1; height:10px; border-radius:99px; background:#0a140c; border:1px solid #243d28; overflow:hidden; }
   .angle-fill{ height:100%; width:0%; border-radius:99px; background:linear-gradient(90deg,#c9932f,var(--leaf)); transition:width .12s linear; }
-  .angle-val{ font-size:13.5px; font-weight:900; color:#e9e2cb; min-width:74px; text-align:right; }
+  .angle-val{ font-size:13.5px; font-weight:900; color:#e9e2cb; min-width:78px; text-align:right; white-space:nowrap; }
   .cam-actions{ display:flex; justify-content:center; margin-top:2px; }
   .link-btn{
     background:none; border:none; color:var(--gold); font-weight:900; font-size:14.5px;
@@ -593,9 +593,9 @@
           <span class="cam-status" id="cam-status"><span class="dot" aria-hidden="true"></span><span id="cam-status-text">Activando cámara…</span></span>
         </div>
         <div class="angle-row" id="angle-row">
-          <span class="lbl">Codo</span>
+          <span class="lbl" id="pose-state">Pose no clara</span>
           <div class="angle-track" aria-hidden="true"><div class="angle-fill" id="angle-fill"></div></div>
-          <span class="angle-val" id="angle-val">—</span>
+          <span class="angle-val" id="angle-val">codo —</span>
         </div>
         <div class="cam-actions">
           <button type="button" class="link-btn" id="btn-cam-toggle">Jugar sin cámara</button>
@@ -976,7 +976,7 @@
     camPlaceholder:$('cam-placeholder'), camSpinner:$('cam-spinner'), camIcon:$('cam-icon'),
     camPlaceholderText:$('cam-placeholder-text'),
     camStatus:$('cam-status'), camStatusText:$('cam-status-text'), btnCamToggle:$('btn-cam-toggle'),
-    angleFill:$('angle-fill'), angleVal:$('angle-val'),
+    angleFill:$('angle-fill'), angleVal:$('angle-val'), poseState:$('pose-state'),
     winXp:$('win-xp'), winReps:$('win-reps'), winXpBar:$('win-xp-bar'), winXpLabel:$('win-xp-label'),
     navHoy:$('nav-hoy'), navTrain:$('nav-train')
   };
@@ -1218,12 +1218,14 @@
     state.between = false;
     els.overlay.hidden = true;
     renderStage();
-    resetPosePhase();
+    /* Entre oleadas se conserva la calibración, pero hay que volver a
+       demostrar la posición alta antes de que cuente la siguiente rep. */
+    resetPosePhase(true);
     ensureAudio();
     if(state.mode === 'manual'){
       setPrompt('¡A por ' + boss().name + '!', 'Toca la pantalla o el botón en cada flexión.');
     }else if(state.mode === 'camera'){
-      setPrompt('¡A por ' + boss().name + '!', 'Ponte de lado y empieza cuando quieras.');
+      setPrompt('¡A por ' + boss().name + '!', 'Vuelve a la posición alta, manténla un momento y baja.');
     }
   }
 
@@ -1266,6 +1268,7 @@
   }
   function setManualMode(message){
     state.mode = 'manual';
+    resetPosePhase();
     stopCameraStreamOnly();
     els.camPlaceholder.hidden = false;
     els.camSpinner.hidden = true;
@@ -1275,7 +1278,9 @@
     els.btnCamToggle.textContent = 'Usar la cámara';
     syncRepButtons();
     els.repHint.textContent = 'O toca cualquier parte de la pantalla por cada flexión.';
-    els.angleVal.textContent = '—';
+    els.poseState.textContent = 'Pose no clara';
+    els.poseState.style.color = '';
+    els.angleVal.textContent = 'codo —';
     els.angleFill.style.width = '0%';
     $('angle-row').style.display = 'none';
     if(message){
@@ -1296,16 +1301,18 @@
     els.btnCamToggle.textContent = 'Jugar sin cámara';
     syncRepButtons();
     els.repHint.textContent = '¿Prefieres no esperar? Juega contando a mano.';
-    setPrompt('Coloca el móvil de lado, a dos metros.', 'Tienes que salir entero en la imagen.');
+    setPrompt('Coloca el móvil de lado, a unos dos metros.',
+              'Tienes que salir entero y de lado. Luego mantén la posición alta 2 segundos para calibrar.');
   }
   function setCameraMode(){
     state.mode = 'camera';
     els.camPlaceholder.hidden = true;
-    setCamStatus('ok', 'Cámara contando');
+    setCamStatus('', 'Pose no clara');
     els.btnCamToggle.textContent = 'Contar a mano';
     syncRepButtons();
-    els.repHint.textContent = 'Baja hasta doblar bien los codos y sube del todo: cuento yo.';
-    setPrompt('Te veo. ¡Empieza cuando quieras!', 'Baja con el cuerpo recto y sube del todo.');
+    els.repHint.textContent = 'Calibra arriba 2 s, baja por debajo de 90° y sube del todo: cuento yo.';
+    setPrompt('Ponte de lado en posición alta.',
+              'Quédate quieto 2 segundos para calibrar; antes no cuento ninguna flexión.');
   }
 
   /* ================= Cámara + detección de pose (MediaPipe) ================= */
@@ -1338,6 +1345,7 @@
   function startCamera(){
     var token = ++attemptToken;
     manualChosen = false;
+    resetPosePhase();
     setLoadingMode();
     firstResult = false;
 
@@ -1366,10 +1374,12 @@
             locateFile:function(file){ return POSE_CDN + file; }
           });
           pose.setOptions({
-            modelComplexity:0,
+            /* Modelo más preciso y confianza alta: preferimos no ver
+               una pose dudosa a inventarnos flexiones. */
+            modelComplexity:1,
             smoothLandmarks:true,
-            minDetectionConfidence:0.5,
-            minTrackingConfidence:0.5
+            minDetectionConfidence:0.7,
+            minTrackingConfidence:0.7
           });
         }
         pose.onResults(onPoseResults);
@@ -1429,12 +1439,96 @@
   function stopCamera(){
     attemptToken += 1;
     clearTimeout(firstResultTimer);
+    resetPosePhase();
     stopCameraStreamOnly();
   }
 
-  /* ---- Conteo por ángulo de codo ---- */
-  var phase = 'up', smoothAngle = null, lastPoseRepAt = 0;
-  function resetPosePhase(){ phase = 'up'; smoothAngle = null; }
+  /* ---- Detector estricto de flexiones ----
+     Una rep solo cuenta si se cumple TODO:
+     1. Un lado completo (hombro, codo, muñeca y cadera) con visibilidad
+        alta, estable y con el torso en horizontal (de lado, en plancha).
+     2. Calibración de 2 s quieto en posición alta antes de contar nada.
+     3. Bajada: codo por debajo de 90° sostenido 250 ms Y hombro y cadera
+        bajan de verdad en Y respecto a la calibración.
+     4. Subida: codo por encima de 155° sostenido 250 ms Y hombro y cadera
+        vuelven arriba. Mínimo 800 ms entre reps contadas.
+     Sin persona, con la pose quieta, doblando solo los brazos, con saltos
+     bruscos de landmarks o con pérdida de pose, el ciclo se descarta. */
+  var DET = null;
+  function freshDetector(){
+    return {
+      phase:'unclear', /* unclear|calibrating|armed|descending|down|ascending|waitTop */
+      poseClear:false, calibrated:false, lockedSide:null,
+      baselineSY:0, baselineHipY:0, calibSY:0, calibHipY:0, torsoLen:0,
+      calibMs:0, calibCount:0, calibSumSY:0, calibSumHipY:0, calibSumTorso:0,
+      calibMinSY:0, calibMaxSY:0, calibMinHipY:0, calibMaxHipY:0,
+      samples:[], prevValidAt:0, prevRaw:null, holdGap:false,
+      invalidSince:0, unclearPrompted:false, topPrompted:false,
+      downHoldMs:0, upHoldMs:0, topHoldMs:0, waitTopTopMs:0,
+      descentStartAt:0, deepestAngle:180, maxDropSY:0, maxDropHipY:0,
+      yPrompted:false, lastRepAt:0
+    };
+  }
+  DET = freshDetector();
+
+  function resetCalibration(){
+    DET.calibMs = 0; DET.calibCount = 0;
+    DET.calibSumSY = 0; DET.calibSumHipY = 0; DET.calibSumTorso = 0;
+  }
+  function resetPosePhase(keepCalibration){
+    var keep = !!(keepCalibration && DET && DET.calibrated);
+    var old = DET;
+    DET = freshDetector();
+    if(keep){
+      DET.calibrated = true;
+      DET.poseClear = old.poseClear;
+      DET.lockedSide = old.lockedSide;
+      DET.baselineSY = old.baselineSY; DET.baselineHipY = old.baselineHipY;
+      DET.calibSY = old.calibSY; DET.calibHipY = old.calibHipY;
+      DET.torsoLen = old.torsoLen;
+      DET.lastRepAt = old.lastRepAt;
+      DET.phase = 'waitTop';
+    }
+    updatePoseDebug(null);
+  }
+  function discardCycle(){
+    DET.downHoldMs = 0; DET.upHoldMs = 0; DET.topHoldMs = 0; DET.waitTopTopMs = 0;
+    DET.samples = []; DET.prevRaw = null; DET.prevValidAt = 0;
+    if(DET.calibrated){
+      DET.phase = 'waitTop';
+    }else{
+      DET.phase = 'unclear';
+      DET.lockedSide = null;
+      resetCalibration();
+    }
+  }
+
+  function poseStateLabel(){
+    if(!DET.poseClear) return 'Pose no clara';
+    if(DET.phase === 'calibrating'){
+      return 'Calibrando ' + (DET.calibMs / 1000).toFixed(1).replace('.', ',') + ' s';
+    }
+    if(DET.phase === 'armed' || DET.phase === 'descending') return 'Baja';
+    if(DET.phase === 'down' || DET.phase === 'ascending' || DET.phase === 'waitTop') return 'Sube';
+    return 'Pose no clara';
+  }
+  function updatePoseDebug(angle){
+    if(!els.poseState) return;
+    els.poseState.textContent = poseStateLabel();
+    els.poseState.style.color =
+      (DET.poseClear && (DET.phase === 'down' || DET.phase === 'ascending' || DET.phase === 'waitTop'))
+        ? '#8fce62'
+        : (DET.poseClear && DET.phase !== 'unclear') ? '#e6b84f' : '';
+    els.angleVal.textContent = angle == null ? 'codo —' : 'codo ' + Math.round(angle) + '°';
+    els.angleFill.style.width = angle == null ? '0%'
+      : Math.max(0, Math.min(100, angle / 180 * 100)) + '%';
+  }
+  function detectorPrompt(main, sub){
+    if(context === 'duel' && duel.phase !== 'lobby' && duel.phase !== 'fighting') return;
+    if(context === 'trial' && trial.phase !== 'setup' && trial.phase !== 'running') return;
+    if(context === 'adventure' && (state.between || state.finished)) return;
+    setPrompt(main, sub);
+  }
 
   function angleAt(a, b, c){
     var abx = a.x - b.x, aby = a.y - b.y;
@@ -1444,6 +1538,52 @@
     if(!mag) return null;
     var cos = Math.max(-1, Math.min(1, dot / mag));
     return Math.acos(cos) * 180 / Math.PI;
+  }
+  function dist(a, b){ return Math.hypot(a.x - b.x, a.y - b.y); }
+  function visOf(p){ return p && p.visibility != null ? p.visibility : 0; }
+  function clampNum(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  /* Evalúa un lado (0 = izquierdo, 1 = derecho). Solo es válido con
+     visibilidad alta en hombro/codo/muñeca, cadera visible, segmentos
+     con tamaño suficiente y torso en horizontal: de pie doblando los
+     brazos no pasa este filtro. */
+  function evaluateSide(lm, side){
+    var idx = side === 0 ? [11, 13, 15, 23] : [12, 14, 16, 24];
+    var s = lm[idx[0]], e = lm[idx[1]], w = lm[idx[2]], hip = lm[idx[3]];
+    var out = { ok:false, reason:'fuera', side:side, s:s, e:e, w:w, hip:hip,
+                angle:null, torsoLen:0, minVis:0, score:0 };
+    var pts = [s, e, w, hip];
+    for(var i = 0; i < pts.length; i++){
+      var p = pts[i];
+      if(!p || !isFinite(p.x) || !isFinite(p.y) ||
+         p.x < -0.08 || p.x > 1.08 || p.y < -0.08 || p.y > 1.08) return out;
+    }
+    out.angle = angleAt(s, e, w);
+    out.torsoLen = dist(s, hip);
+    out.minVis = Math.min(visOf(s), visOf(e), visOf(w));
+    if(visOf(s) < 0.70 || visOf(e) < 0.70 || visOf(w) < 0.70 || visOf(hip) < 0.60){
+      out.reason = 'visibilidad'; out.score = 10 + out.minVis; return out;
+    }
+    if(dist(s, e) < 0.035 || dist(e, w) < 0.035 || out.torsoLen < 0.10){
+      out.reason = 'lejos'; out.score = 30 + out.minVis; return out;
+    }
+    if(Math.abs(hip.x - s.x) < 0.8 * Math.abs(hip.y - s.y)){
+      out.reason = 'de lado'; out.score = 50 + out.minVis; return out;
+    }
+    if(w.y < s.y + 0.015 || Math.abs(hip.y - s.y) > 0.8 * out.torsoLen){
+      out.reason = 'posicion'; out.score = 50 + out.minVis; return out;
+    }
+    if(out.angle == null){
+      out.reason = 'visibilidad'; out.score = 10 + out.minVis; return out;
+    }
+    out.ok = true; out.reason = ''; out.score = 100 + out.minVis;
+    return out;
+  }
+  function choosePose(lm){
+    /* Con un lado bloqueado no se cambia de lado a mitad de ciclo. */
+    if(DET.lockedSide != null) return evaluateSide(lm, DET.lockedSide);
+    var a = evaluateSide(lm, 0), b = evaluateSide(lm, 1);
+    return b.score > a.score ? b : a;
   }
 
   var CONNECTIONS = [
@@ -1469,7 +1609,7 @@
     CONNECTIONS.forEach(function(pair){
       var a = lm[pair[0]], b = lm[pair[1]];
       if(!a || !b) return;
-      if((a.visibility != null && a.visibility < 0.35) || (b.visibility != null && b.visibility < 0.35)) return;
+      if(visOf(a) < 0.5 || visOf(b) < 0.5) return;
       ctx.beginPath();
       ctx.moveTo(a.x * w, a.y * h);
       ctx.lineTo(b.x * w, b.y * h);
@@ -1478,7 +1618,7 @@
     ctx.shadowBlur = 0;
     [0,11,12,13,14,15,16,23,24,25,26,27,28].forEach(function(i){
       var p = lm[i];
-      if(!p || (p.visibility != null && p.visibility < 0.35)) return;
+      if(!p || visOf(p) < 0.5) return;
       ctx.beginPath();
       ctx.arc(p.x * w, p.y * h, i === 13 || i === 14 ? 6 : 4.5, 0, Math.PI * 2);
       ctx.fillStyle = (i === 13 || i === 14) ? '#ffd76a' : '#fdf6e0';
@@ -1487,8 +1627,217 @@
     });
   }
 
+  function handleInvalidPose(now, statusText, displayAngle){
+    if(!DET.invalidSince) DET.invalidSince = now;
+    var invalidFor = now - DET.invalidSince;
+    DET.poseClear = false;
+    DET.holdGap = true;
+    /* Un fotograma suelto solo pausa; la pérdida de pose descarta el ciclo. */
+    if(invalidFor > 180) discardCycle();
+    if(invalidFor > 2500 && DET.calibrated){
+      var lastRepAt = DET.lastRepAt;
+      resetPosePhase();
+      DET.lastRepAt = lastRepAt;
+      DET.invalidSince = now;
+      DET.unclearPrompted = true;
+    }
+    setCamStatus('', statusText);
+    updatePoseDebug(displayAngle);
+    if(invalidFor > 700 && !DET.unclearPrompted){
+      DET.unclearPrompted = true;
+      if(countingActive()){
+        detectorPrompt('Pose no clara: esta no cuenta.',
+                       'Ponte de lado, entero en la imagen, y vuelve a la posición alta.');
+      }
+    }
+  }
+
+  function updateBaseline(sm){
+    DET.baselineSY = clampNum(sm.sY, DET.calibSY - 0.04, DET.calibSY + 0.04);
+    DET.baselineHipY = clampNum(sm.hipY, DET.calibHipY - 0.04, DET.calibHipY + 0.04);
+  }
+
+  function processDetector(sm, ev, now, dt){
+    var angle = sm.angle;
+    var dropS = sm.sY - DET.baselineSY;
+    var dropH = sm.hipY - DET.baselineHipY;
+    var minDropS = Math.max(0.03, DET.torsoLen * 0.15);
+    var minDropH = Math.max(0.02, DET.torsoLen * 0.10);
+
+    if(!DET.calibrated){
+      if(angle > 155 && ev.angle > 148){
+        if(DET.phase !== 'calibrating'){
+          DET.phase = 'calibrating';
+          DET.topPrompted = false;
+          resetCalibration();
+          detectorPrompt('Calibrando… quédate quieto arriba.',
+                         'Posición alta, cuerpo recto y de lado: 2 segundos y empiezo a contar.');
+        }
+        if(DET.calibCount === 0){
+          DET.calibMinSY = DET.calibMaxSY = sm.sY;
+          DET.calibMinHipY = DET.calibMaxHipY = sm.hipY;
+        }else{
+          DET.calibMinSY = Math.min(DET.calibMinSY, sm.sY);
+          DET.calibMaxSY = Math.max(DET.calibMaxSY, sm.sY);
+          DET.calibMinHipY = Math.min(DET.calibMinHipY, sm.hipY);
+          DET.calibMaxHipY = Math.max(DET.calibMaxHipY, sm.hipY);
+          if(DET.calibMaxSY - DET.calibMinSY > 0.03 ||
+             DET.calibMaxHipY - DET.calibMinHipY > 0.03){
+            /* Se ha movido: la calibración vuelve a empezar. */
+            resetCalibration();
+            DET.calibMinSY = DET.calibMaxSY = sm.sY;
+            DET.calibMinHipY = DET.calibMaxHipY = sm.hipY;
+          }
+        }
+        DET.calibMs += dt;
+        DET.calibCount += 1;
+        DET.calibSumSY += sm.sY;
+        DET.calibSumHipY += sm.hipY;
+        DET.calibSumTorso += ev.torsoLen;
+        if(DET.calibMs >= 2000 && DET.calibCount >= 18){
+          DET.calibrated = true;
+          DET.baselineSY = DET.calibSY = DET.calibSumSY / DET.calibCount;
+          DET.baselineHipY = DET.calibHipY = DET.calibSumHipY / DET.calibCount;
+          DET.torsoLen = DET.calibSumTorso / DET.calibCount;
+          DET.phase = 'armed';
+          DET.downHoldMs = 0; DET.upHoldMs = 0; DET.topHoldMs = 0;
+          tone(660, .12, 0, 'sine', .08);
+          detectorPrompt('¡Calibrado! Baja del todo.',
+                         'Codos por debajo de 90° con el cuerpo bajando de verdad; luego sube hasta estirar.');
+        }
+      }else{
+        DET.phase = 'unclear';
+        resetCalibration();
+        if(!DET.topPrompted){
+          DET.topPrompted = true;
+          detectorPrompt('Ponte en posición alta para calibrar.',
+                         'Brazos estirados, cuerpo recto y de lado; quieto 2 segundos.');
+        }
+      }
+      return;
+    }
+
+    if(DET.phase === 'unclear' || DET.phase === 'calibrating') DET.phase = 'waitTop';
+
+    if(DET.phase === 'waitTop'){
+      var nearTop = dropS <= Math.max(0.018, minDropS * 0.5) &&
+                    dropH <= Math.max(0.015, minDropH * 0.5);
+      if(angle > 155){
+        DET.waitTopTopMs += dt;
+        if(nearTop){
+          DET.topHoldMs += dt;
+          if(DET.topHoldMs >= 250){
+            DET.phase = 'armed';
+            DET.topHoldMs = 0; DET.waitTopTopMs = 0;
+            detectorPrompt('¡Listo! Baja del todo.',
+                           'Codos por debajo de 90° y luego sube hasta estirarlos.');
+          }
+        }else if(DET.waitTopTopMs > 1500){
+          /* Arriba pero en otro sitio: la calibración ya no vale. */
+          var lastRepAt = DET.lastRepAt;
+          resetPosePhase();
+          DET.lastRepAt = lastRepAt;
+          detectorPrompt('Has cambiado de sitio: calibro otra vez.',
+                         'Quédate quieto en posición alta 2 segundos.');
+        }
+      }else if(angle < 148){
+        DET.topHoldMs = 0; DET.waitTopTopMs = 0;
+      }
+      return;
+    }
+
+    if(DET.phase === 'armed'){
+      if(angle > 160 && Math.abs(dropS) < 0.02 && Math.abs(dropH) < 0.02 && dt > 0){
+        var a = Math.min(0.05, dt / 4000);
+        DET.baselineSY = clampNum(DET.baselineSY + (sm.sY - DET.baselineSY) * a,
+                                  DET.calibSY - 0.03, DET.calibSY + 0.03);
+        DET.baselineHipY = clampNum(DET.baselineHipY + (sm.hipY - DET.baselineHipY) * a,
+                                    DET.calibHipY - 0.03, DET.calibHipY + 0.03);
+      }
+      if(angle < 140 || dropS > 0.02){
+        DET.phase = 'descending';
+        DET.descentStartAt = now;
+        DET.downHoldMs = 0; DET.upHoldMs = 0;
+        DET.deepestAngle = angle;
+        DET.maxDropSY = dropS; DET.maxDropHipY = dropH;
+        DET.yPrompted = false;
+      }
+      return;
+    }
+
+    if(DET.phase === 'descending'){
+      DET.deepestAngle = Math.min(DET.deepestAngle, angle);
+      DET.maxDropSY = Math.max(DET.maxDropSY, dropS);
+      DET.maxDropHipY = Math.max(DET.maxDropHipY, dropH);
+      if(angle < 90) DET.downHoldMs += dt;
+      else if(angle > 98) DET.downHoldMs = 0;
+      /* Entre 90° y 98° el tiempo se pausa, no se pierde (histéresis). */
+
+      if(DET.downHoldMs >= 250 && dropS >= minDropS && dropH >= minDropH){
+        DET.phase = 'down';
+        DET.upHoldMs = 0; DET.yPrompted = false;
+        tone(330, .1, 0, 'sine', .07);
+        detectorPrompt('¡Abajo! Ahora sube del todo.',
+                       'Estira los codos por encima de 155° y vuelve arriba con el cuerpo.');
+        return;
+      }
+      if(DET.downHoldMs >= 250 && !DET.yPrompted){
+        DET.yPrompted = true;
+        detectorPrompt('Baja el cuerpo, no solo los brazos.',
+                       'Hombros y cadera tienen que bajar de verdad.');
+      }
+      if(angle > 150 && dropS < 0.015 && dropH < 0.012){
+        var tried = DET.deepestAngle < 115 || DET.maxDropSY >= minDropS * 0.7;
+        DET.phase = 'armed';
+        DET.downHoldMs = 0;
+        if(tried){
+          detectorPrompt('Esa no cuenta: baja más.',
+                         'Codos por debajo de 90° un momento, con hombros y cadera bajando.');
+        }
+      }
+      return;
+    }
+
+    if(DET.phase === 'down' || DET.phase === 'ascending'){
+      DET.maxDropSY = Math.max(DET.maxDropSY, dropS);
+      DET.maxDropHipY = Math.max(DET.maxDropHipY, dropH);
+      if(angle > 120) DET.phase = 'ascending';
+      if(angle > 155) DET.upHoldMs += dt;
+      else if(angle < 148) DET.upHoldMs = 0;
+      /* Entre 148° y 155° el tiempo se pausa, no se pierde (histéresis). */
+
+      var backUp = dropS <= Math.max(0.018, DET.maxDropSY * 0.4) &&
+                   dropH <= Math.max(0.015, DET.maxDropHipY * 0.4);
+      if(DET.upHoldMs >= 250 && backUp){
+        DET.phase = 'armed';
+        DET.downHoldMs = 0; DET.upHoldMs = 0;
+        updateBaseline(sm);
+        if(!countingActive()) return;
+        if(now - DET.lastRepAt < 800 || now - DET.descentStartAt < 700){
+          detectorPrompt('Demasiado rápido: esa no cuenta.',
+                         'Baja y sube con control, un momento abajo y otro arriba.');
+          return;
+        }
+        DET.lastRepAt = now;
+        handleRep();
+        if(context === 'adventure' && countingActive()){
+          setPrompt('¡Rep contada! Quedan ' + repsLeft() +
+                    (repsLeft() === 1 ? ' flexión' : ' flexiones') + '.',
+                    'Baja otra vez con el cuerpo recto.');
+        }
+        return;
+      }
+      if(DET.upHoldMs >= 250 && !backUp && !DET.yPrompted){
+        DET.yPrompted = true;
+        detectorPrompt('Sube el cuerpo del todo.',
+                       'Hombros y cadera tienen que volver arriba, no solo estirar los brazos.');
+      }
+    }
+  }
+
   function onPoseResults(results){
     if(state.mode === 'manual' || state.mode === 'idle') return;
+    var now = Date.now();
     var lm = results && results.poseLandmarks;
     if(!firstResult){
       firstResult = true;
@@ -1497,62 +1846,90 @@
     }
     drawSkeleton(lm || null);
 
-    if(!lm){
-      els.angleVal.textContent = 'sin pose';
-      els.angleFill.style.width = '0%';
-      if(countingActive() || state.mode === 'camera'){
-        setCamStatus('', 'No te veo: ponte de lado y entero');
-      }
+    if(!lm || lm.length < 25){
+      handleInvalidPose(now, 'Pose no clara: no te veo de lado', null);
+      return;
+    }
+    var poseEval = choosePose(lm);
+    if(!poseEval.ok){
+      var msgs = {
+        'visibilidad':'Pose no clara: necesito hombro, codo y muñeca claros',
+        'de lado':'Pose no clara: ponte de lado, cuerpo en horizontal',
+        'posicion':'Pose no clara: posición alta, cuerpo recto y de lado',
+        'lejos':'Pose no clara: acércate y sal entero',
+        'fuera':'Pose no clara: sal entero en la imagen'
+      };
+      handleInvalidPose(now, msgs[poseEval.reason] || 'Pose no clara', poseEval.angle);
       return;
     }
 
-    /* Lado con mejor visibilidad: hombro-codo-muñeca */
-    var sides = [
-      { s:lm[11], e:lm[13], w:lm[15] },
-      { s:lm[12], e:lm[14], w:lm[16] }
-    ];
-    var best = null, bestScore = -1;
-    sides.forEach(function(side){
-      var vis = [side.s, side.e, side.w].reduce(function(acc, p){
-        return acc + (p && p.visibility != null ? p.visibility : 0.6);
-      }, 0);
-      if(vis > bestScore){ bestScore = vis; best = side; }
+    DET.invalidSince = 0;
+    DET.unclearPrompted = false;
+    DET.poseClear = true;
+    if(DET.lockedSide == null) DET.lockedSide = poseEval.side;
+
+    var dt = 0;
+    if(DET.prevValidAt){
+      var gap = now - DET.prevValidAt;
+      if(gap > 350){
+        /* Hueco largo entre fotogramas: el ciclo anterior no vale. */
+        discardCycle();
+        DET.poseClear = true;
+        DET.lockedSide = poseEval.side;
+      }else if(!DET.holdGap){
+        dt = Math.min(gap, 100);
+      }
+    }
+    DET.holdGap = false;
+
+    if(DET.prevRaw && DET.prevRaw.side === poseEval.side &&
+       now - DET.prevValidAt <= 250){
+      var jumped =
+        dist(DET.prevRaw.s, poseEval.s) > 0.14 ||
+        dist(DET.prevRaw.e, poseEval.e) > 0.14 ||
+        dist(DET.prevRaw.w, poseEval.w) > 0.14 ||
+        dist(DET.prevRaw.hip, poseEval.hip) > 0.14 ||
+        Math.abs(poseEval.angle - DET.prevRaw.angle) > 50;
+      if(jumped){
+        /* Salto brusco de landmarks: se descarta el ciclo sin contar. */
+        discardCycle();
+        DET.poseClear = true;
+        DET.lockedSide = poseEval.side;
+        dt = 0;
+      }
+    }
+
+    /* Media móvil de los últimos 5 fotogramas válidos. */
+    DET.samples.push({ angle:poseEval.angle, sY:poseEval.s.y, hipY:poseEval.hip.y });
+    if(DET.samples.length > 5) DET.samples.shift();
+    var sm = { angle:0, sY:0, hipY:0 };
+    DET.samples.forEach(function(sample){
+      sm.angle += sample.angle; sm.sY += sample.sY; sm.hipY += sample.hipY;
     });
-    if(!best || bestScore < 1.1){
-      els.angleVal.textContent = 'sin pose';
-      els.angleFill.style.width = '0%';
-      if(countingActive() || state.mode === 'camera') setCamStatus('', 'Acércate: necesito ver hombro, codo y muñeca');
-      return;
+    sm.angle /= DET.samples.length;
+    sm.sY /= DET.samples.length;
+    sm.hipY /= DET.samples.length;
+
+    DET.prevRaw = {
+      side:poseEval.side,
+      s:{ x:poseEval.s.x, y:poseEval.s.y },
+      e:{ x:poseEval.e.x, y:poseEval.e.y },
+      w:{ x:poseEval.w.x, y:poseEval.w.y },
+      hip:{ x:poseEval.hip.x, y:poseEval.hip.y },
+      angle:poseEval.angle
+    };
+    DET.prevValidAt = now;
+
+    processDetector(sm, poseEval, now, dt);
+
+    if(!DET.calibrated){
+      setCamStatus('', DET.phase === 'calibrating' ? 'Calibrando: quieto arriba' : 'Pose no clara');
+    }else if(DET.phase === 'armed' || DET.phase === 'descending'){
+      setCamStatus('ok', 'Cámara contando · baja');
+    }else{
+      setCamStatus('ok', 'Cámara contando · sube');
     }
-    if(state.mode === 'camera') setCamStatus('ok', 'Cámara contando');
-
-    var raw = angleAt(best.s, best.e, best.w);
-    if(raw == null) return;
-    smoothAngle = smoothAngle == null ? raw : smoothAngle * 0.55 + raw * 0.45;
-    var angle = smoothAngle;
-    els.angleVal.textContent = Math.round(angle) + '° ' + (phase === 'down' ? '· sube' : '· baja');
-    els.angleFill.style.width = Math.max(0, Math.min(100, angle / 180 * 100)) + '%';
-
-    if(!countingActive()) return;
-
-    if(phase === 'up' && angle < 95){
-      phase = 'down';
-      setPrompt('¡Eso es, abajo! Ahora sube del todo.');
-      tone(330, .1, 0, 'sine', .07);
-    }else if(phase === 'down' && angle > 152){
-      var now = Date.now();
-      if(now - lastPoseRepAt > 650){
-        lastPoseRepAt = now;
-        phase = 'up';
-        handleRep();
-        if(context === 'adventure' && countingActive()){
-          setPrompt('¡Rep contada! Quedan ' + repsLeft() + (repsLeft() === 1 ? ' flexión' : ' flexiones') + '.',
-                    'Baja otra vez con el cuerpo recto.');
-        }
-      }else{
-        phase = 'up';
-      }
-    }
+    updatePoseDebug(sm.angle);
   }
 
   /* ================= Controles ================= */
